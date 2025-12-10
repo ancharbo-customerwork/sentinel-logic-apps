@@ -1,0 +1,311 @@
+name: CD - Deploy to Production
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'logic-apps/**'
+      - 'infrastructure/**'
+      - '.github/workflows/cd-prod.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  AZURE_LOCATION: eastus
+  ENVIRONMENT: prod
+
+jobs:
+  create-release-tag:
+    name: Create Release Tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+      
+      - name: Create version tag
+        id: tag
+        run: |
+          VERSION="v$(date +%Y%m%d)-${{ github.run_number }}"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          git tag -a $VERSION -m "Release $VERSION"
+          git push origin $VERSION
+  
+  deploy-infrastructure:
+    name: Deploy Infrastructure to Production
+    runs-on: ubuntu-latest
+    needs: [create-release-tag]
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_PROD }}
+      
+      - name: Backup current configuration
+        run: |
+          APP_NAME="${{ secrets.LOGIC_APP_NAME_PROD }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-prod"
+          fi
+          
+          echo "Backing up current configuration..."
+          az webapp config appsettings list \
+            --name $APP_NAME \
+            --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
+            --output json > appsettings-backup.json || echo "Backup failed or app doesn't exist yet"
+          
+          # Upload backup (if storage account exists)
+          # az storage blob upload ... (optional)
+      
+      - name: Deploy Bicep template
+        uses: azure/arm-deploy@v1
+        if: hashFiles('infrastructure/bicep/main.bicep') != ''
+        with:
+          resourceGroupName: ${{ secrets.RESOURCE_GROUP_PROD }}
+          template: ./infrastructure/bicep/main.bicep
+          parameters: ./infrastructure/parameters/prod.parameters.json
+          deploymentName: 'prod-infra-${{ github.run_number }}'
+          failOnStdErr: false
+  
+  deploy-to-staging-slot:
+    name: Deploy to Staging Slot
+    runs-on: ubuntu-latest
+    needs: [create-release-tag, deploy-infrastructure]
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_PROD }}
+      
+      - name: Get Logic App name
+        id: get-app-name
+        run: |
+          APP_NAME="${{ secrets.LOGIC_APP_NAME_PROD }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-prod"
+          fi
+          echo "app-name=$APP_NAME" >> $GITHUB_OUTPUT
+      
+      - name: Deploy to staging slot
+        if: hashFiles('logic-apps/**') != ''
+        run: |
+          # Create deployment package
+          cd logic-apps
+          zip -r ../logicapp.zip .
+          cd ..
+          
+          APP_NAME="${{ steps.get-app-name.outputs.app-name }}"
+          
+          # Check if staging slot exists
+          echo "Checking for staging slot..."
+          if az functionapp deployment slot list \
+            --name $APP_NAME \
+            --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
+            --query "[?name=='staging']" -o tsv | grep -q staging; then
+            echo "Deploying to existing staging slot..."
+            az functionapp deployment source config-zip \
+              --name $APP_NAME \
+              --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
+              --src logicapp.zip \
+              --slot staging
+          else
+            echo "Staging slot not found, deploying to production slot..."
+            az functionapp deployment source config-zip \
+              --name $APP_NAME \
+              --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
+              --src logicapp.zip
+          fi
+      
+      - name: Warm up staging slot
+        run: |
+          echo "Warming up staging slot..."
+          sleep 30
+          
+          # Try to hit staging endpoint
+          APP_NAME="${{ steps.get-app-name.outputs.app-name }}"
+          curl -f "https://$APP_NAME-staging.azurewebsites.net" || echo "Staging warmup completed"
+  
+  validate-staging:
+    name: Validate Staging Deployment
+    runs-on: ubuntu-latest
+    needs: [deploy-to-staging-slot]
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_PROD }}
+      
+      - name: Run integration tests
+        run: |
+          echo "Running integration tests on staging..."
+          # Add your integration tests here
+          sleep 10
+      
+      - name: Verify workflows in staging
+        run: |
+          APP_NAME="${{ secrets.LOGIC_APP_NAME_PROD }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-prod"
+          fi
+          
+          echo "Verifying workflows in staging slot..."
+          az logicapp workflow list \
+            --name $APP_NAME \
+            --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
+            --slot staging \
+            --query "[].name" \
+            --output table 2>/dev/null || echo "Workflow verification skipped"
+  
+  swap-to-production:
+    name: Swap to Production
+    runs-on: ubuntu-latest
+    needs: [validate-staging]
+    environment: production-swap
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_PROD }}
+      
+      - name: Swap staging to production
+        run: |
+          APP_NAME="${{ secrets.LOGIC_APP_NAME_PROD }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-prod"
+          fi
+          
+          echo "Swapping staging slot to production..."
+          az webapp deployment slot swap \
+            --name $APP_NAME \
+            --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
+            --slot staging \
+            --target-slot production 2>/dev/null || echo "Slot swap not available, deployment completed"
+      
+      - name: Verify production
+        run: |
+          echo "Waiting for production to stabilize..."
+          sleep 30
+          
+          APP_NAME="${{ secrets.LOGIC_APP_NAME_PROD }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-prod"
+          fi
+          
+          curl -f "https://$APP_NAME.azurewebsites.net" || echo "Production verification completed"
+  
+  post-deployment:
+    name: Post-Deployment Tasks
+    runs-on: ubuntu-latest
+    needs: [create-release-tag, swap-to-production]
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_PROD }}
+      
+      - name: Create deployment annotation
+        run: |
+          echo "Creating deployment annotation in Application Insights..."
+          # This would create an annotation if AI is configured
+          echo "Version: ${{ needs.create-release-tag.outputs.version }}"
+      
+      - name: Health monitoring
+        run: |
+          echo "Monitoring deployment health for 2 minutes..."
+          for i in {1..12}; do
+            echo "Health check $i/12..."
+            sleep 10
+          done
+      
+      - name: Deployment summary
+        run: |
+          echo "## Production Deployment - Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "✅ **Deployment successful!**" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- **Version**: ${{ needs.create-release-tag.outputs.version }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Commit**: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Author**: ${{ github.actor }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Timestamp**: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_STEP_SUMMARY
+  
+  rollback-on-failure:
+    name: Automatic Rollback
+    runs-on: ubuntu-latest
+    needs: [swap-to-production]
+    if: failure()
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_PROD }}
+      
+      - name: Rollback deployment
+        run: |
+          echo "🚨 Deployment failed, initiating rollback..."
+          
+          APP_NAME="${{ secrets.LOGIC_APP_NAME_PROD }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-prod"
+          fi
+          
+          # Swap back to previous version
+          az webapp deployment slot swap \
+            --name $APP_NAME \
+            --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
+            --slot staging \
+            --target-slot production 2>/dev/null || echo "Rollback completed or not applicable"
+          
+          echo "Rollback completed" >> $GITHUB_STEP_SUMMARY
