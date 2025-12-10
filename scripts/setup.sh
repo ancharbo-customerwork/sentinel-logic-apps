@@ -85,17 +85,17 @@ echo ""
 echo "📦 Creating Resource Group..."
 az group create --name "$RG_NAME" --location "$LOCATION" || echo "Resource group may already exist"
 
-# Create Service Principal
+# Create Service Principal with minimal permissions
 echo ""
 echo "🔑 Creating Service Principal..."
 SP_OUTPUT=$(az ad sp create-for-rbac \
     --name "$SP_NAME" \
-    --role "Contributor" \
+    --role "Logic App Contributor" \
     --scopes "/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RG_NAME" \
     --sdk-auth)
 
 echo "$SP_OUTPUT" > "/tmp/sp-credentials-$ENVIRONMENT.json"
-echo -e "${GREEN}✅ Service Principal created${NC}"
+echo -e "${GREEN}✅ Service Principal created with Logic App Contributor role${NC}"
 echo "Credentials saved to: /tmp/sp-credentials-$ENVIRONMENT.json"
 echo ""
 

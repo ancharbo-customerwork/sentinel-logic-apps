@@ -95,6 +95,9 @@ resource appServicePlan 'Microsoft.Web/serverfarms@2022-03-01' = {
 }
 
 // Key Vault for secrets
+// NOTE: This uses legacy access policies for compatibility. For new deployments,
+// consider using Azure RBAC (enableRbacAuthorization: true) with built-in roles
+// like 'Key Vault Secrets User' for better security management
 resource keyVault 'Microsoft.KeyVault/vaults@2023-02-01' = {
   name: keyVaultName
   location: location
@@ -104,7 +107,7 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-02-01' = {
       name: 'standard'
     }
     tenantId: subscription().tenantId
-    enableRbacAuthorization: true
+    enableRbacAuthorization: false  // Set to true for RBAC-based access
     enableSoftDelete: true
     softDeleteRetentionInDays: 90
     networkAcls: {
@@ -142,6 +145,9 @@ resource logicApp 'Microsoft.Web/sites@2022-03-01' = {
         }
         {
           name: 'AzureWebJobsStorage'
+          // NOTE: For enhanced security in production, configure managed identity access to storage
+          // and use AzureWebJobsStorage__accountName instead of connection string with keys
+          // See: https://docs.microsoft.com/azure/azure-functions/functions-reference#connecting-to-host-storage-with-an-identity
           value: 'DefaultEndpointsProtocol=https;AccountName=${storageAccount.name};AccountKey=${storageAccount.listKeys().keys[0].value};EndpointSuffix=${az.environment().suffixes.storage}'
         }
         {

@@ -120,12 +120,16 @@ SECRET_PATTERNS=(
 )
 
 for pattern in "${SECRET_PATTERNS[@]}"; do
-    # Search in files, excluding certain directories
+    # Search in files, excluding certain directories and filtering expected references
     MATCHES=$(git grep -i "$pattern" -- '*.json' '*.bicep' '*.yml' '*.yaml' \
-        ':!.git' ':!node_modules' ':!*.md' ':!scripts/validate.sh' 2>/dev/null || echo "")
+        ':!.git' ':!node_modules' ':!*.md' 2>/dev/null | \
+        grep -v "secrets\." | \
+        grep -v "@description.*[Kk]ey.*[Vv]ault" | \
+        grep -v "keyVault" | \
+        grep -v "\${{ secrets\." || echo "")
     
     if [ -n "$MATCHES" ]; then
-        echo -e "${YELLOW}⚠️  Found potential secrets matching '$pattern':${NC}"
+        echo -e "${YELLOW}⚠️  Found potential hardcoded secrets matching '$pattern':${NC}"
         echo "$MATCHES" | head -5
         echo ""
     fi

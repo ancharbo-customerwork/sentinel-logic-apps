@@ -87,14 +87,29 @@ jobs:
         id: set-env
         run: |
           if [ "${{ github.event.inputs.environment }}" == "prod" ]; then
-            echo "AZURE_CREDENTIALS=${{ secrets.AZURE_CREDENTIALS_PROD }}" >> $GITHUB_OUTPUT
-            echo "RESOURCE_GROUP=${{ secrets.RESOURCE_GROUP_PROD }}" >> $GITHUB_OUTPUT
-            echo "LOGIC_APP_NAME=${{ secrets.LOGIC_APP_NAME_PROD }}" >> $GITHUB_OUTPUT
+            AZURE_CREDS="${{ secrets.AZURE_CREDENTIALS_PROD }}"
+            RESOURCE_GROUP="${{ secrets.RESOURCE_GROUP_PROD }}"
+            LOGIC_APP_NAME="${{ secrets.LOGIC_APP_NAME_PROD }}"
           else
-            echo "AZURE_CREDENTIALS=${{ secrets.AZURE_CREDENTIALS_DEV }}" >> $GITHUB_OUTPUT
-            echo "RESOURCE_GROUP=${{ secrets.RESOURCE_GROUP_DEV }}" >> $GITHUB_OUTPUT
-            echo "LOGIC_APP_NAME=${{ secrets.LOGIC_APP_NAME_DEV }}" >> $GITHUB_OUTPUT
+            AZURE_CREDS="${{ secrets.AZURE_CREDENTIALS_DEV }}"
+            RESOURCE_GROUP="${{ secrets.RESOURCE_GROUP_DEV }}"
+            LOGIC_APP_NAME="${{ secrets.LOGIC_APP_NAME_DEV }}"
           fi
+          
+          # Validate required variables are set
+          if [ -z "$AZURE_CREDS" ] || [ -z "$RESOURCE_GROUP" ]; then
+            echo "Error: Required secrets not configured for ${{ github.event.inputs.environment }} environment"
+            exit 1
+          fi
+          
+          # Set defaults for app name if not configured
+          if [ -z "$LOGIC_APP_NAME" ]; then
+            LOGIC_APP_NAME="la-sentinel-${{ github.event.inputs.environment }}"
+          fi
+          
+          echo "AZURE_CREDENTIALS=$AZURE_CREDS" >> $GITHUB_OUTPUT
+          echo "RESOURCE_GROUP=$RESOURCE_GROUP" >> $GITHUB_OUTPUT
+          echo "LOGIC_APP_NAME=$LOGIC_APP_NAME" >> $GITHUB_OUTPUT
       
       - name: Azure Login
         uses: azure/login@v1

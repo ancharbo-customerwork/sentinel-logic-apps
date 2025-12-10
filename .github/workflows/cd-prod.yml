@@ -110,17 +110,27 @@ jobs:
           zip -r ../logicapp.zip .
           cd ..
           
-          # Deploy to staging slot (create if doesn't exist)
-          echo "Deploying to staging slot..."
-          az functionapp deployment source config-zip \
-            --name ${{ steps.get-app-name.outputs.app-name }} \
+          APP_NAME="${{ steps.get-app-name.outputs.app-name }}"
+          
+          # Check if staging slot exists
+          echo "Checking for staging slot..."
+          if az functionapp deployment slot list \
+            --name $APP_NAME \
             --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
-            --src logicapp.zip \
-            --slot staging 2>/dev/null || \
-          az functionapp deployment source config-zip \
-            --name ${{ steps.get-app-name.outputs.app-name }} \
-            --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
-            --src logicapp.zip
+            --query "[?name=='staging']" -o tsv | grep -q staging; then
+            echo "Deploying to existing staging slot..."
+            az functionapp deployment source config-zip \
+              --name $APP_NAME \
+              --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
+              --src logicapp.zip \
+              --slot staging
+          else
+            echo "Staging slot not found, deploying to production slot..."
+            az functionapp deployment source config-zip \
+              --name $APP_NAME \
+              --resource-group ${{ secrets.RESOURCE_GROUP_PROD }} \
+              --src logicapp.zip
+          fi
       
       - name: Warm up staging slot
         run: |
