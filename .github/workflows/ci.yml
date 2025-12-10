@@ -7,6 +7,11 @@ on:
     branches: [develop, main, 'feature/**']
   workflow_dispatch:
 
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: read
+
 env:
   AZURE_LOCATION: eastus
 
@@ -14,6 +19,8 @@ jobs:
   validate:
     name: Validate Code and Templates
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     
     steps:
       - name: Checkout code
@@ -80,6 +87,9 @@ jobs:
   security-scan:
     name: Security Scanning
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     
     steps:
       - name: Checkout code
@@ -110,6 +120,8 @@ jobs:
     name: Run Tests
     runs-on: ubuntu-latest
     needs: [validate]
+    permissions:
+      contents: read
     
     steps:
       - name: Checkout code
@@ -138,6 +150,8 @@ jobs:
     name: Build Deployment Artifact
     runs-on: ubuntu-latest
     needs: [validate, test]
+    permissions:
+      contents: read
     
     steps:
       - name: Checkout code
@@ -162,6 +176,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [validate, security-scan, test, build-artifact]
     if: always()
+    permissions: {}
     
     steps:
       - name: Check results
