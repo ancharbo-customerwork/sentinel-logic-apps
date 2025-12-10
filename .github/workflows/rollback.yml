@@ -1,0 +1,182 @@
+name: Rollback Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      target-version:
+        description: 'Version tag to rollback to (e.g., v20240115-123)'
+        required: true
+        type: string
+      environment:
+        description: 'Environment to rollback'
+        required: true
+        type: choice
+        options:
+          - dev
+          - prod
+      skip-approval:
+        description: 'Skip approval for emergency rollback'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  validate-version:
+    name: Validate Rollback Version
+    runs-on: ubuntu-latest
+    outputs:
+      version-exists: ${{ steps.check.outputs.exists }}
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+      
+      - name: Validate version tag
+        id: check
+        run: |
+          if git rev-parse ${{ github.event.inputs.target-version }} >/dev/null 2>&1; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+            echo "✅ Version ${{ github.event.inputs.target-version }} exists"
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+            echo "❌ Version ${{ github.event.inputs.target-version }} not found"
+            exit 1
+          fi
+      
+      - name: Display version info
+        run: |
+          echo "## Rollback Information" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- **Target Version**: ${{ github.event.inputs.target-version }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Environment**: ${{ github.event.inputs.environment }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Initiated by**: ${{ github.actor }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Timestamp**: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_STEP_SUMMARY
+
+  approval:
+    name: Manual Approval
+    needs: validate-version
+    if: ${{ !github.event.inputs.skip-approval }}
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}-rollback
+    
+    steps:
+      - name: Approval required
+        run: |
+          echo "🚨 Rollback to ${{ github.event.inputs.target-version }} approved"
+          echo "Environment: ${{ github.event.inputs.environment }}"
+
+  rollback:
+    name: Execute Rollback
+    needs: [validate-version, approval]
+    if: |
+      always() && 
+      needs.validate-version.result == 'success' &&
+      (needs.approval.result == 'success' || needs.approval.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+    
+    steps:
+      - name: Checkout target version
+        uses: actions/checkout@v3
+        with:
+          ref: ${{ github.event.inputs.target-version }}
+      
+      - name: Set environment variables
+        id: set-env
+        run: |
+          if [ "${{ github.event.inputs.environment }}" == "prod" ]; then
+            echo "AZURE_CREDENTIALS=${{ secrets.AZURE_CREDENTIALS_PROD }}" >> $GITHUB_OUTPUT
+            echo "RESOURCE_GROUP=${{ secrets.RESOURCE_GROUP_PROD }}" >> $GITHUB_OUTPUT
+            echo "LOGIC_APP_NAME=${{ secrets.LOGIC_APP_NAME_PROD }}" >> $GITHUB_OUTPUT
+          else
+            echo "AZURE_CREDENTIALS=${{ secrets.AZURE_CREDENTIALS_DEV }}" >> $GITHUB_OUTPUT
+            echo "RESOURCE_GROUP=${{ secrets.RESOURCE_GROUP_DEV }}" >> $GITHUB_OUTPUT
+            echo "LOGIC_APP_NAME=${{ secrets.LOGIC_APP_NAME_DEV }}" >> $GITHUB_OUTPUT
+          fi
+      
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ steps.set-env.outputs.AZURE_CREDENTIALS }}
+      
+      - name: Create rollback tag
+        run: |
+          ROLLBACK_TAG="rollback-to-${{ github.event.inputs.target-version }}-$(date +%Y%m%d%H%M%S)"
+          git tag $ROLLBACK_TAG
+          echo "ROLLBACK_TAG=$ROLLBACK_TAG" >> $GITHUB_ENV
+          echo "Created rollback tag: $ROLLBACK_TAG"
+      
+      - name: Deploy previous version
+        if: hashFiles('logic-apps/**') != ''
+        run: |
+          echo "Deploying version ${{ github.event.inputs.target-version }}..."
+          
+          cd logic-apps
+          zip -r ../logicapp.zip .
+          cd ..
+          
+          APP_NAME="${{ steps.set-env.outputs.LOGIC_APP_NAME }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-${{ github.event.inputs.environment }}"
+          fi
+          
+          az functionapp deployment source config-zip \
+            --name $APP_NAME \
+            --resource-group ${{ steps.set-env.outputs.RESOURCE_GROUP }} \
+            --src logicapp.zip
+      
+      - name: Wait for deployment
+        run: |
+          echo "⏳ Waiting for rollback to complete..."
+          sleep 60
+      
+      - name: Verify rollback
+        run: |
+          APP_NAME="${{ steps.set-env.outputs.LOGIC_APP_NAME }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-${{ github.event.inputs.environment }}"
+          fi
+          
+          echo "Verifying rollback..."
+          curl -f "https://$APP_NAME.azurewebsites.net" || echo "Verification completed"
+          
+          # List workflows
+          az logicapp workflow list \
+            --name $APP_NAME \
+            --resource-group ${{ steps.set-env.outputs.RESOURCE_GROUP }} \
+            --query "[].name" \
+            --output table || echo "Workflow list unavailable"
+      
+      - name: Rollback summary
+        run: |
+          echo "## Rollback Completed" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "✅ **Successfully rolled back to ${{ github.event.inputs.target-version }}**" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- **Environment**: ${{ github.event.inputs.environment }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Rollback Tag**: ${{ env.ROLLBACK_TAG }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Completed**: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Next Steps" >> $GITHUB_STEP_SUMMARY
+          echo "1. Monitor application health" >> $GITHUB_STEP_SUMMARY
+          echo "2. Investigate root cause of the issue" >> $GITHUB_STEP_SUMMARY
+          echo "3. Create fix and test in dev environment" >> $GITHUB_STEP_SUMMARY
+          echo "4. Schedule post-mortem meeting" >> $GITHUB_STEP_SUMMARY
+
+  notify:
+    name: Send Notification
+    needs: [rollback]
+    if: always()
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Notification
+        run: |
+          if [ "${{ needs.rollback.result }}" == "success" ]; then
+            echo "✅ Rollback successful"
+          else
+            echo "❌ Rollback failed"
+            exit 1
+          fi

@@ -1,0 +1,119 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {},
+    "triggers": {
+      "When_incident_severity_is_high": {
+        "type": "ApiConnectionWebhook",
+        "inputs": {
+          "host": {
+            "connection": {
+              "referenceName": "azuresentinel"
+            }
+          },
+          "body": {
+            "callback_url": "@{listCallbackUrl()}"
+          },
+          "path": "/incident-creation"
+        }
+      }
+    },
+    "actions": {
+      "Get_incident_details": {
+        "type": "ApiConnection",
+        "inputs": {
+          "host": {
+            "connection": {
+              "referenceName": "azuresentinel"
+            }
+          },
+          "method": "get",
+          "path": "/Incidents/@{triggerBody()?['object']?['id']}"
+        },
+        "runAfter": {}
+      },
+      "Check_severity": {
+        "type": "If",
+        "expression": {
+          "and": [
+            {
+              "equals": [
+                "@body('Get_incident_details')?['properties']?['severity']",
+                "High"
+              ]
+            }
+          ]
+        },
+        "actions": {
+          "Run_investigation_query": {
+            "type": "Http",
+            "inputs": {
+              "method": "POST",
+              "uri": "https://api.loganalytics.io/v1/workspaces/@{triggerBody()?['WorkspaceId']}/query",
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://api.loganalytics.io"
+              },
+              "body": {
+                "query": "SecurityIncident | where IncidentNumber == '@{body('Get_incident_details')?['properties']?['incidentNumber']}' | project TimeGenerated, Title, Description, Severity"
+              }
+            },
+            "runAfter": {}
+          },
+          "Create_investigation_task": {
+            "type": "ApiConnection",
+            "inputs": {
+              "host": {
+                "connection": {
+                  "referenceName": "azuresentinel"
+                }
+              },
+              "method": "put",
+              "path": "/Incidents/@{body('Get_incident_details')?['name']}/tasks",
+              "body": {
+                "properties": {
+                  "title": "Investigate High Severity Incident",
+                  "description": "Review incident and related alerts for potential threat activity",
+                  "status": "New"
+                }
+              }
+            },
+            "runAfter": {
+              "Run_investigation_query": [
+                "Succeeded"
+              ]
+            }
+          },
+          "Add_investigation_comment": {
+            "type": "ApiConnection",
+            "inputs": {
+              "host": {
+                "connection": {
+                  "referenceName": "azuresentinel"
+                }
+              },
+              "method": "post",
+              "path": "/Incidents/Comment",
+              "body": {
+                "incidentArmId": "@body('Get_incident_details')?['id']",
+                "message": "Automated investigation initiated. Query results: @{body('Run_investigation_query')}"
+              }
+            },
+            "runAfter": {
+              "Create_investigation_task": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Get_incident_details": [
+            "Succeeded"
+          ]
+        }
+      }
+    }
+  },
+  "kind": "Stateful"
+}

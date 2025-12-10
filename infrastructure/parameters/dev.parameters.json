@@ -1,0 +1,49 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environment": {
+      "value": "dev"
+    },
+    "location": {
+      "value": "eastus"
+    },
+    "logicAppName": {
+      "value": "la-sentinel-dev"
+    },
+    "sku": {
+      "value": "WS1"
+    },
+    "appServicePlanName": {
+      "value": "asp-sentinel-dev"
+    },
+    "storageAccountName": {
+      "value": "stsentinelladev001"
+    },
+    "keyVaultName": {
+      "value": "kv-sentinel-la-dev"
+    },
+    "appInsightsName": {
+      "value": "ai-sentinel-la-dev"
+    },
+    "logAnalyticsWorkspaceId": {
+      "value": "/subscriptions/{subscription-id}/resourceGroups/{rg-name}/providers/Microsoft.OperationalInsights/workspaces/{workspace-name}"
+    },
+    "enableHighAvailability": {
+      "value": false
+    },
+    "minInstances": {
+      "value": 1
+    },
+    "maxInstances": {
+      "value": 3
+    },
+    "tags": {
+      "value": {
+        "Environment": "Development",
+        "Project": "Sentinel-LogicApps",
+        "ManagedBy": "Bicep"
+      }
+    }
+  }
+}

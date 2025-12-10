@@ -1,0 +1,16 @@
+{
+  "managedApiConnections": {
+    "azuresentinel": {
+      "api": {
+        "id": "/subscriptions/{subscriptionId}/providers/Microsoft.Web/locations/{location}/managedApis/azuresentinel"
+      },
+      "connection": {
+        "id": "/subscriptions/{subscriptionId}/resourceGroups/{resourceGroup}/providers/Microsoft.Web/connections/azuresentinel"
+      },
+      "connectionRuntimeUrl": "{connectionRuntimeUrl}",
+      "authentication": {
+        "type": "ManagedServiceIdentity"
+      }
+    }
+  }
+}

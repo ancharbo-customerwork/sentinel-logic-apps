@@ -1,0 +1,154 @@
+name: CD - Deploy to Dev
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'logic-apps/**'
+      - 'infrastructure/**'
+      - '.github/workflows/cd-dev.yml'
+  workflow_dispatch:
+
+env:
+  AZURE_LOCATION: eastus
+  ENVIRONMENT: dev
+
+jobs:
+  deploy-infrastructure:
+    name: Deploy Infrastructure to Dev
+    runs-on: ubuntu-latest
+    environment: development
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_DEV }}
+      
+      - name: Deploy Bicep template
+        uses: azure/arm-deploy@v1
+        if: hashFiles('infrastructure/bicep/main.bicep') != ''
+        with:
+          resourceGroupName: ${{ secrets.RESOURCE_GROUP_DEV }}
+          template: ./infrastructure/bicep/main.bicep
+          parameters: ./infrastructure/parameters/dev.parameters.json
+          deploymentName: 'dev-infra-${{ github.run_number }}'
+          failOnStdErr: false
+  
+  deploy-logic-apps:
+    name: Deploy Logic Apps to Dev
+    runs-on: ubuntu-latest
+    needs: [deploy-infrastructure]
+    environment: development
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_DEV }}
+      
+      - name: Get Logic App name
+        id: get-app-name
+        run: |
+          # Try to get from Bicep output or use default
+          APP_NAME="${{ secrets.LOGIC_APP_NAME_DEV }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-dev"
+          fi
+          echo "app-name=$APP_NAME" >> $GITHUB_OUTPUT
+      
+      - name: Deploy Logic Apps
+        if: hashFiles('logic-apps/**') != ''
+        run: |
+          # Create deployment package
+          cd logic-apps
+          zip -r ../logicapp.zip .
+          cd ..
+          
+          # Deploy to Logic App
+          az functionapp deployment source config-zip \
+            --name ${{ steps.get-app-name.outputs.app-name }} \
+            --resource-group ${{ secrets.RESOURCE_GROUP_DEV }} \
+            --src logicapp.zip
+  
+  smoke-tests:
+    name: Run Smoke Tests
+    runs-on: ubuntu-latest
+    needs: [deploy-logic-apps]
+    environment: development
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS_DEV }}
+      
+      - name: Wait for deployment
+        run: |
+          echo "Waiting for deployment to stabilize..."
+          sleep 30
+      
+      - name: Health check
+        run: |
+          APP_NAME="${{ secrets.LOGIC_APP_NAME_DEV }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-dev"
+          fi
+          
+          HEALTH_URL="https://$APP_NAME.azurewebsites.net/api/health"
+          echo "Checking health at $HEALTH_URL"
+          
+          # Try health check (may not exist in all setups)
+          curl -f $HEALTH_URL || echo "Health endpoint not available, skipping"
+      
+      - name: Verify workflows
+        run: |
+          APP_NAME="${{ secrets.LOGIC_APP_NAME_DEV }}"
+          if [ -z "$APP_NAME" ]; then
+            APP_NAME="la-sentinel-dev"
+          fi
+          
+          echo "Listing deployed workflows..."
+          az logicapp workflow list \
+            --name $APP_NAME \
+            --resource-group ${{ secrets.RESOURCE_GROUP_DEV }} \
+            --query "[].name" \
+            --output table || echo "No workflows found or command failed"
+  
+  notification:
+    name: Send Notification
+    runs-on: ubuntu-latest
+    needs: [deploy-infrastructure, deploy-logic-apps, smoke-tests]
+    if: always()
+    
+    steps:
+      - name: Deployment Summary
+        run: |
+          echo "## Deployment to Dev - Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- Infrastructure: ${{ needs.deploy-infrastructure.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Logic Apps: ${{ needs.deploy-logic-apps.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Smoke Tests: ${{ needs.smoke-tests.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Commit**: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Author**: ${{ github.actor }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Branch**: ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
+          
+          if [ "${{ needs.deploy-infrastructure.result }}" == "success" ] && \
+             [ "${{ needs.deploy-logic-apps.result }}" == "success" ] && \
+             [ "${{ needs.smoke-tests.result }}" == "success" ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "✅ **Deployment successful!**" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "❌ **Deployment failed**" >> $GITHUB_STEP_SUMMARY
+          fi

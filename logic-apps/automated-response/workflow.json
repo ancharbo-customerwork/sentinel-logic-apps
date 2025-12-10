@@ -1,0 +1,156 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {},
+    "triggers": {
+      "When_malicious_activity_detected": {
+        "type": "ApiConnectionWebhook",
+        "inputs": {
+          "host": {
+            "connection": {
+              "referenceName": "azuresentinel"
+            }
+          },
+          "body": {
+            "callback_url": "@{listCallbackUrl()}"
+          },
+          "path": "/incident-creation"
+        }
+      }
+    },
+    "actions": {
+      "Get_incident": {
+        "type": "ApiConnection",
+        "inputs": {
+          "host": {
+            "connection": {
+              "referenceName": "azuresentinel"
+            }
+          },
+          "method": "get",
+          "path": "/Incidents/@{triggerBody()?['object']?['id']}"
+        },
+        "runAfter": {}
+      },
+      "Parse_entities": {
+        "type": "ParseJson",
+        "inputs": {
+          "content": "@body('Get_incident')?['properties']?['relatedEntities']",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "runAfter": {
+          "Get_incident": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Check_for_user_accounts": {
+        "type": "Foreach",
+        "foreach": "@body('Parse_entities')",
+        "actions": {
+          "If_account_entity": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@items('Check_for_user_accounts')?['kind']",
+                    "Account"
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Disable_user_account": {
+                "type": "Http",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "https://graph.microsoft.com/v1.0/users/@{items('Check_for_user_accounts')?['properties']?['userPrincipalName']}/disable",
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://graph.microsoft.com"
+                  }
+                },
+                "runAfter": {}
+              },
+              "Add_response_comment": {
+                "type": "ApiConnection",
+                "inputs": {
+                  "host": {
+                    "connection": {
+                      "referenceName": "azuresentinel"
+                    }
+                  },
+                  "method": "post",
+                  "path": "/Incidents/Comment",
+                  "body": {
+                    "incidentArmId": "@body('Get_incident')?['id']",
+                    "message": "Automated Response: Disabled user account @{items('Check_for_user_accounts')?['properties']?['userPrincipalName']}"
+                  }
+                },
+                "runAfter": {
+                  "Disable_user_account": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "runAfter": {
+          "Parse_entities": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Update_incident_status": {
+        "type": "ApiConnection",
+        "inputs": {
+          "host": {
+            "connection": {
+              "referenceName": "azuresentinel"
+            }
+          },
+          "method": "put",
+          "path": "/Incidents",
+          "body": {
+            "properties": {
+              "title": "@{body('Get_incident')?['properties']?['title']}",
+              "status": "Active",
+              "severity": "@body('Get_incident')?['properties']?['severity']",
+              "classification": "TruePositive",
+              "classificationComment": "Automated response actions taken"
+            }
+          }
+        },
+        "runAfter": {
+          "Check_for_user_accounts": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Send_notification": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "@parameters('TeamsWebhookUrl')",
+          "body": {
+            "text": "Automated response executed for incident: @{body('Get_incident')?['properties']?['title']}"
+          }
+        },
+        "runAfter": {
+          "Update_incident_status": [
+            "Succeeded"
+          ]
+        }
+      }
+    }
+  },
+  "kind": "Stateful"
+}

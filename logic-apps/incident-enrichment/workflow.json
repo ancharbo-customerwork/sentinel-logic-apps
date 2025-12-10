@@ -1,0 +1,146 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {},
+    "triggers": {
+      "When_Azure_Sentinel_incident_creation_rule_was_triggered": {
+        "type": "ApiConnectionWebhook",
+        "inputs": {
+          "host": {
+            "connection": {
+              "referenceName": "azuresentinel"
+            }
+          },
+          "body": {
+            "callback_url": "@{listCallbackUrl()}"
+          },
+          "path": "/incident-creation"
+        }
+      }
+    },
+    "actions": {
+      "Get_incident": {
+        "type": "ApiConnection",
+        "inputs": {
+          "host": {
+            "connection": {
+              "referenceName": "azuresentinel"
+            }
+          },
+          "method": "get",
+          "path": "/Incidents/subscriptions/@{encodeURIComponent(triggerBody()?['WorkspaceSubscriptionId'])}/resourceGroups/@{encodeURIComponent(triggerBody()?['WorkspaceResourceGroup'])}/workspaces/@{encodeURIComponent(triggerBody()?['WorkspaceId'])}/alerts/@{encodeURIComponent(triggerBody()?['SystemAlertId'])}"
+        },
+        "runAfter": {}
+      },
+      "Parse_incident_entities": {
+        "type": "ParseJson",
+        "inputs": {
+          "content": "@body('Get_incident')?['properties']?['relatedEntities']",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "properties": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "runAfter": {
+          "Get_incident": [
+            "Succeeded"
+          ]
+        }
+      },
+      "For_each_IP_address": {
+        "type": "Foreach",
+        "foreach": "@body('Parse_incident_entities')",
+        "actions": {
+          "Condition_-_Check_if_IP": {
+            "type": "If",
+            "expression": {
+              "and": [
+                {
+                  "equals": [
+                    "@items('For_each_IP_address')?['kind']",
+                    "Ip"
+                  ]
+                }
+              ]
+            },
+            "actions": {
+              "Query_threat_intelligence": {
+                "type": "Http",
+                "inputs": {
+                  "method": "GET",
+                  "uri": "https://api.threatintelligence.com/v1/ip/@{items('For_each_IP_address')?['properties']?['address']}",
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                },
+                "runAfter": {}
+              },
+              "Add_comment_with_threat_intel": {
+                "type": "ApiConnection",
+                "inputs": {
+                  "host": {
+                    "connection": {
+                      "referenceName": "azuresentinel"
+                    }
+                  },
+                  "method": "post",
+                  "path": "/Incidents/Comment",
+                  "body": {
+                    "incidentArmId": "@body('Get_incident')?['id']",
+                    "message": "Threat Intelligence for IP @{items('For_each_IP_address')?['properties']?['address']}: @{body('Query_threat_intelligence')}"
+                  }
+                },
+                "runAfter": {
+                  "Query_threat_intelligence": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "runAfter": {
+          "Parse_incident_entities": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Update_incident_with_enrichment": {
+        "type": "ApiConnection",
+        "inputs": {
+          "host": {
+            "connection": {
+              "referenceName": "azuresentinel"
+            }
+          },
+          "method": "put",
+          "path": "/Incidents",
+          "body": {
+            "properties": {
+              "title": "@{body('Get_incident')?['properties']?['title']} - Enriched",
+              "status": "Active",
+              "severity": "@body('Get_incident')?['properties']?['severity']"
+            }
+          }
+        },
+        "runAfter": {
+          "For_each_IP_address": [
+            "Succeeded"
+          ]
+        }
+      }
+    }
+  },
+  "kind": "Stateful"
+}
